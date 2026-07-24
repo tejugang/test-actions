@@ -232,6 +232,40 @@ jobs:
             for (const pr of prs) {
               const daysSinceUpdate = daysSince(pr.updated_at);
 
+              // Check if stale-pr-reminder was already posted
+              const { data: prComments } = await github.rest.issues.listComments({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                per_page: 100
+              });
+
+              const reminderComment = prComments.find(c => c.body.includes('<!-- stale-pr-reminder -->'));
+
+              if (reminderComment) {
+                // Reminder already posted — check if grace period expired with no activity
+                const daysSinceReminder = daysSince(reminderComment.created_at);
+                const activityAfterReminder = prComments.some(c =>
+                  c.user.login === pr.user.login &&
+                  new Date(c.created_at).getTime() > new Date(reminderComment.created_at).getTime()
+                );
+
+                if (!activityAfterReminder && daysSinceReminder >= STALE_PR_CLOSE_DAYS) {
+                  await postComment(pr.number, 'stale-pr-closed',
+                    `Closing this PR due to inactivity. Feel free to reopen when you're ready to continue. If you have any questions, please reach out in the issue thread.`
+                  );
+                  await github.rest.pulls.update({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    pull_number: pr.number,
+                    state: 'closed'
+                  });
+                  console.log(`PR #${pr.number}: closed due to inactivity`);
+                }
+                continue;
+              }
+
+              // No reminder yet — check if PR is stale
               if (daysSinceUpdate >= STALE_PR_DAYS) {
                 const contributor = `@${pr.user.login}`;
                 await postComment(pr.number, 'stale-pr-reminder',
