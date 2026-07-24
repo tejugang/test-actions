@@ -23,25 +23,27 @@ jobs:
             // const STALE_TRIAGE_DAYS = 14;
             // const STALE_APPROVED_DAYS = 30;
             // const STALE_PR_DAYS = 14;
+            // const STALE_PR_CLOSE_DAYS = 7;
             // const MS_PER_DAY = 24 * 60 * 60 * 1000;
-
+          
             // Testing values (1 minute thresholds):
             const STALE_ASSIGNMENT_DAYS = 1 / (24 * 60);
             const GRACE_PERIOD_DAYS = 1 / (24 * 60);
             const STALE_TRIAGE_DAYS = 1 / (24 * 60);
             const STALE_APPROVED_DAYS = 1 / (24 * 60);
             const STALE_PR_DAYS = 1 / (24 * 60);
-
+            const STALE_PR_CLOSE_DAYS = 1 / (24 * 60);
+          
             const MS_PER_DAY = 24 * 60 * 60 * 1000;
             const now = Date.now();
             const reviewers = `@${context.repo.owner}/${process.env.REVIEWERS}`;
-
+          
             function daysSince(dateStr) {
               return (now - new Date(dateStr).getTime()) / MS_PER_DAY;
             }
-
+          
             async function hasCommentMarker(issueNumber, marker) {
-              const { data: comments } = await github.rest.issues.listComments({
+              const comments = await github.paginate(github.rest.issues.listComments, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: issueNumber,
@@ -49,7 +51,7 @@ jobs:
               });
               return comments.some(c => c.body.includes(marker));
             }
-
+          
             async function postComment(issueNumber, marker, body) {
               if (await hasCommentMarker(issueNumber, marker)) {
                 console.log(`Skipping duplicate comment on #${issueNumber} (${marker})`);
@@ -62,41 +64,39 @@ jobs:
                 body: `<!-- ${marker} -->\n${body}`
               });
             }
-
+          
             // ─── Issues ───
-
-            const { data: issues } = await github.rest.issues.listForRepo({
+          
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
               per_page: 100
             });
-
+          
             for (const issue of issues) {
               if (issue.pull_request) continue;
-
-              const { data: timeline } = await github.rest.issues.listEventsForTimeline({
+          
+              const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: issue.number,
                 per_page: 100
               });
-
+          
               const labels = issue.labels.map(l => l.name);
               const hasLinkedPR = timeline.some(e =>
                 e.event === 'cross-referenced' && e.source?.issue?.pull_request
               );
-
+          
               // 1. Stale assignment grace period expired
               if (labels.includes('stale-assignment')) {
                 const staleEvent = [...timeline].reverse().find(e =>
                   e.event === 'labeled' && e.label?.name === 'stale-assignment'
                 );
                 if (!staleEvent) continue;
-
+          
                 const daysSinceStale = daysSince(staleEvent.created_at);
-
-                // Check if assignee responded since the label was added
                 const staleTime = new Date(staleEvent.created_at).getTime();
                 const assigneeLogins = issue.assignees.map(a => a.login);
                 const assigneeResponded = timeline.some(e =>
@@ -104,9 +104,8 @@ jobs:
                   assigneeLogins.includes(e.actor?.login) &&
                   new Date(e.created_at).getTime() > staleTime
                 );
-
+          
                 if (assigneeResponded) {
-                  // Assignee responded — remove stale-assignment
                   try {
                     await github.rest.issues.removeLabel({
                       owner: context.repo.owner,
@@ -120,9 +119,8 @@ jobs:
                   }
                   continue;
                 }
-
+          
                 if (daysSinceStale >= GRACE_PERIOD_DAYS) {
-                  // Grace period expired — unassign, relabel
                   for (const assignee of assigneeLogins) {
                     await github.rest.issues.removeAssignees({
                       owner: context.repo.owner,
@@ -131,7 +129,7 @@ jobs:
                       assignees: [assignee]
                     });
                   }
-
+          
                   try {
                     await github.rest.issues.removeLabel({
                       owner: context.repo.owner,
@@ -142,33 +140,34 @@ jobs:
                   } catch (e) {
                     console.log(`#${issue.number}: error removing stale-assignment: ${e.message}`);
                   }
-
+          
                   await github.rest.issues.addLabels({
                     owner: context.repo.owner,
                     repo: context.repo.repo,
                     issue_number: issue.number,
                     labels: ['help-wanted']
                   });
-
-              try {
-                  await github.rest.issues.removeLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: issue.number,
-                    name: 'triage/accepted'
-                  });
-              } catch (e) {
+          
+                  try {
+                    await github.rest.issues.removeLabel({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: issue.number,
+                      name: 'triage/accepted'
+                    });
+                  } catch (e) {
                     console.log(`#${issue.number}: error removing triage/accepted: ${e.message}`);
                   }
+          
                   await postComment(issue.number, 'stale-assignment-expired',
                     `You have been unassigned due to inactivity. This issue is now open for other contributors — feel free to claim it!`
                   );
-
+          
                   console.log(`#${issue.number}: grace period expired, unassigned and added help-wanted`);
                 }
                 continue;
               }
-
+          
               // 2. Stale assignment — assigned + triage/accepted, no PR after threshold
               if (labels.includes('triage/accepted') && issue.assignees.length > 0 && !hasLinkedPR) {
                 const assignEvent = [...timeline].reverse().find(e =>
@@ -181,17 +180,17 @@ jobs:
                     issue_number: issue.number,
                     labels: ['stale-assignment']
                   });
-
+          
                   const assignee = `@${issue.assignees[0].login}`;
                   await postComment(issue.number, 'stale-assignment-reminder',
                     `Hi ${assignee}, it's been ${STALE_ASSIGNMENT_DAYS} days since you were assigned to this issue and no PR has been submitted. Are you still working on this? Please respond within ${GRACE_PERIOD_DAYS} days, otherwise you'll be unassigned so others can pick it up.`
                   );
-
+          
                   console.log(`#${issue.number}: stale assignment, reminded ${assignee}`);
                 }
                 continue;
               }
-
+          
               // 3. Stale triage — needs-triage for threshold days
               if (labels.includes('needs-triage')) {
                 const triageEvent = timeline.find(e =>
@@ -205,7 +204,7 @@ jobs:
                 }
                 continue;
               }
-
+          
               // 4. Stale approved issue — triage/accepted, no PR, no assignee
               if (labels.includes('triage/accepted') && issue.assignees.length === 0 && !hasLinkedPR) {
                 const acceptedEvent = timeline.find(e =>
@@ -219,37 +218,32 @@ jobs:
                 }
               }
             }
-
+          
             // ─── Pull Requests ───
-
-            const { data: prs } = await github.rest.pulls.list({
+          
+            const prs = await github.paginate(github.rest.pulls.list, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
               per_page: 100
             });
-
+          
             for (const pr of prs) {
               const daysSinceUpdate = daysSince(pr.updated_at);
-
-              // Check if stale-pr-reminder was already posted
-              const { data: prComments } = await github.rest.issues.listComments({
+          
+              const prComments = await github.paginate(github.rest.issues.listComments, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: pr.number,
                 per_page: 100
               });
-
+          
               const reminderComment = prComments.find(c => c.body.includes('<!-- stale-pr-reminder -->'));
-
+          
               if (reminderComment) {
-                // Reminder already posted — check if grace period expired with no activity
                 const daysSinceReminder = daysSince(reminderComment.created_at);
-                const activityAfterReminder = prComments.some(c =>
-                  c.user.login === pr.user.login &&
-                  new Date(c.created_at).getTime() > new Date(reminderComment.created_at).getTime()
-                );
-
+                const activityAfterReminder = new Date(pr.updated_at).getTime() > new Date(reminderComment.created_at).getTime();
+          
                 if (!activityAfterReminder && daysSinceReminder >= STALE_PR_CLOSE_DAYS) {
                   await postComment(pr.number, 'stale-pr-closed',
                     `Closing this PR due to inactivity. Feel free to reopen when you're ready to continue. If you have any questions, please reach out in the issue thread.`
@@ -264,12 +258,11 @@ jobs:
                 }
                 continue;
               }
-
-              // No reminder yet — check if PR is stale
+          
               if (daysSinceUpdate >= STALE_PR_DAYS) {
                 const contributor = `@${pr.user.login}`;
                 await postComment(pr.number, 'stale-pr-reminder',
-                  `Hi ${contributor}, this PR has been waiting for updates for ${Math.floor(daysSinceUpdate)} days. Please respond or push changes within 7 days, otherwise this PR will be closed. Feel free to reopen when you're ready to continue.`
+                  `Hi ${contributor}, this PR has been waiting for updates for ${Math.floor(daysSinceUpdate)} days. Please respond or push changes within ${STALE_PR_CLOSE_DAYS} days, otherwise this PR will be closed. Feel free to reopen when you're ready to continue.`
                 );
                 console.log(`PR #${pr.number}: stale, reminded ${contributor}`);
               }
