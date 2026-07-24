@@ -160,7 +160,7 @@ jobs:
                   }
           
                   await postComment(issue.number, 'stale-assignment-expired',
-                    `You have been unassigned due to inactivity. This issue is now open for other contributors — feel free to claim it!`
+                    `You have been unassigned due to inactivity. This issue is now open for other contributors — feel free to comment your interest in working on it!`
                   );
           
                   console.log(`#${issue.number}: grace period expired, unassigned and added help-wanted`);
