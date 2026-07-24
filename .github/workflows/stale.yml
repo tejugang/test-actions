@@ -157,6 +157,9 @@ jobs:
                     issue_number: issue.number,
                     name: 'triage/accepted'
                   });
+              } catch (e) {
+                    console.log(`#${issue.number}: error removing triage/accepted: ${e.message}`);
+                  }
                   await postComment(issue.number, 'stale-assignment-expired',
                     `You have been unassigned due to inactivity. This issue is now open for other contributors — feel free to claim it!`
                   );
