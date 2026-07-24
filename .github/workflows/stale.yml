@@ -150,6 +150,13 @@ jobs:
                     labels: ['help-wanted']
                   });
 
+                  await github.rest.issues.removeLabel({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: issue.number,
+                    labels: ['triage/accepted']
+                  });
+
                   await postComment(issue.number, 'stale-assignment-expired',
                     `You have been unassigned due to inactivity. This issue is now open for other contributors — feel free to claim it!`
                   );
