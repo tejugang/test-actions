@@ -49,7 +49,7 @@ jobs:
                 issue_number: issueNumber,
                 per_page: 100
               });
-              return comments.some(c => c.body.includes(marker));
+              return comments.some(c => c.body.includes(`<!-- ${marker} -->`));
             }
           
             async function postComment(issueNumber, marker, body) {
@@ -183,7 +183,7 @@ jobs:
           
                   const assignee = `@${issue.assignees[0].login}`;
                   await postComment(issue.number, 'stale-assignment-reminder',
-                    `Hi ${assignee}, it's been ${STALE_ASSIGNMENT_DAYS} days since you were assigned to this issue and no PR has been submitted. Are you still working on this? Please respond within ${GRACE_PERIOD_DAYS} days, otherwise you'll be unassigned so others can pick it up.`
+                    `Hi ${assignee}, it's been ${Math.floor(daysSince(assignEvent.created_at))} days since you were assigned to this issue and no PR has been submitted. Are you still working on this? Please respond within ${GRACE_PERIOD_DAYS} days, otherwise you'll be unassigned so others can pick it up.`
                   );
           
                   console.log(`#${issue.number}: stale assignment, reminded ${assignee}`);
@@ -193,7 +193,7 @@ jobs:
           
               // 3. Stale triage — needs-triage for threshold days
               if (labels.includes('needs-triage')) {
-                const triageEvent = timeline.find(e =>
+                const triageEvent = [...timeline].reverse().find(e =>
                   e.event === 'labeled' && e.label?.name === 'needs-triage'
                 );
                 if (triageEvent && daysSince(triageEvent.created_at) >= STALE_TRIAGE_DAYS) {
@@ -207,7 +207,7 @@ jobs:
           
               // 4. Stale approved issue — triage/accepted, no PR, no assignee
               if (labels.includes('triage/accepted') && issue.assignees.length === 0 && !hasLinkedPR) {
-                const acceptedEvent = timeline.find(e =>
+                const acceptedEvent = [...timeline].reverse().find(e =>
                   e.event === 'labeled' && e.label?.name === 'triage/accepted'
                 );
                 if (acceptedEvent && daysSince(acceptedEvent.created_at) >= STALE_APPROVED_DAYS) {
@@ -238,7 +238,7 @@ jobs:
                 per_page: 100
               });
           
-              const reminderComment = prComments.find(c => c.body.includes('<!-- stale-pr-reminder -->'));
+              const reminderComment = prComments.find(c => c.body.includes(`<!-- stale-pr-reminder -->`));
           
               if (reminderComment) {
                 const daysSinceReminder = daysSince(reminderComment.created_at);
@@ -262,7 +262,7 @@ jobs:
               if (daysSinceUpdate >= STALE_PR_DAYS) {
                 const contributor = `@${pr.user.login}`;
                 await postComment(pr.number, 'stale-pr-reminder',
-                  `Hi ${contributor}, this PR has been waiting for updates for ${Math.floor(daysSinceUpdate)} days. Please respond or push changes within ${STALE_PR_CLOSE_DAYS} days, otherwise this PR will be closed. Feel free to reopen when you're ready to continue.`
+                  `Hi ${contributor}, this PR has been waiting for updates for ${Math.floor(daysSinceUpdate)} days. Please respond or push changes within 7 days, otherwise this PR will be closed. Feel free to reopen when you're ready to continue.`
                 );
                 console.log(`PR #${pr.number}: stale, reminded ${contributor}`);
               }
