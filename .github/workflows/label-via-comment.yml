@@ -17,7 +17,7 @@ jobs:
 
               if (!label) return;
 
-              let permission = 'write';
+              let permission;
               try {
                 const { data: permLevel } = await github.rest.repos.getCollaboratorPermissionLevel({
                   owner: context.repo.owner,
@@ -26,10 +26,11 @@ jobs:
                 });
                 permission = permLevel.permission;
               } catch (error) {
-                console.log(`Could not fetch permission level: ${error.message} — skipping permission check`);
+                console.log(`Could not fetch permission level: ${error.message} — denying access`);
+                return;
               }
 
-              const allowed = ['admin', 'write'];
+              const allowed = ['admin', 'maintain', 'write'];
               if (!allowed.includes(permission)) {
                 await github.rest.issues.createComment({
                   owner: context.repo.owner,
@@ -44,10 +45,9 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
               });
-              const exists = repoLabels.some(l => l.name.toLowerCase() === label.toLowerCase());
+              const repoLabel = repoLabels.find(l => l.name.toLowerCase() === label.toLowerCase());
 
-              // Only allow labels that already exist in the repo
-              if (!exists) {
+              if (!repoLabel) {
                 await github.rest.issues.createComment({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
@@ -57,22 +57,23 @@ jobs:
                 return;
               }
 
+              const canonicalLabel = repoLabel.name;
+
               await github.rest.issues.addLabels({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
-                labels: [label],
+                labels: [canonicalLabel],
               });
-              console.log(`Added label "${label}"`);
+              console.log(`Added label "${canonicalLabel}"`);
 
-              // Remove needs-triage when triage/accepted is added
-              if (label.toLowerCase() === 'triage/accepted') {
-                const issueLabels = await github.rest.issues.listLabelsOnIssue({
+              if (canonicalLabel.toLowerCase() === 'triage/accepted') {
+                const issueLabels = await github.paginate(github.rest.issues.listLabelsOnIssue, {
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   issue_number: context.issue.number,
                 });
-                const hasNeedsTriage = issueLabels.data.some(l => l.name.toLowerCase() === 'needs-triage');
+                const hasNeedsTriage = issueLabels.some(l => l.name.toLowerCase() === 'needs-triage');
                 if (hasNeedsTriage) {
                   await github.rest.issues.removeLabel({
                     owner: context.repo.owner,
