@@ -1,0 +1,307 @@
+name: Copy labeled issues to central Discussion
+
+on:
+  workflow_call:
+    inputs:
+      central_owner:
+        description: GitHub owner of the repository that contains the central Discussions
+        required: true
+        type: string
+      central_repo:
+        description: Repository that contains the central Discussions
+        required: true
+        type: string
+      central_category:
+        description: Discussion category name in the central repository
+        required: false
+        default: Ideas
+        type: string
+      source_label:
+        description: Label that opts an issue into the central Discussion
+        required: false
+        default: triage/accepted
+        type: string
+      copied_label:
+        description: Label used to prevent copying the same issue more than once
+        required: false
+        default: discussion-copied
+        type: string
+    secrets:
+      ISSUE_PR_CLASSIC:
+        description: Token with permission to create Discussions in the central repository
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  copy-issue:
+    # The caller can invoke this reusable workflow from issues:labeled,
+    # workflow_dispatch, or schedule. Only the matching label is processed
+    # for issue events; manual and scheduled runs scan all open issues.
+    if: >-
+      github.event_name != 'issues' ||
+      (github.event.action == 'labeled' &&
+       github.event.label.name == inputs.source_label)
+    concurrency:
+      group: central-discussion-copy-${{ github.repository }}-${{ github.event.issue.number || github.run_id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Copy labeled issues to the central Discussion
+        uses: actions/github-script@v7
+        env:
+          CENTRAL_TOKEN: ${{ secrets.ISSUE_PR_CLASSIC }}
+          CENTRAL_OWNER: ${{ inputs.central_owner }}
+          CENTRAL_REPO: ${{ inputs.central_repo }}
+          CENTRAL_CATEGORY: ${{ inputs.central_category }}
+          SOURCE_LABEL: ${{ inputs.source_label }}
+          COPIED_LABEL: ${{ inputs.copied_label }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const { getOctokit } = require('@actions/github');
+
+            const sourceGithub = github;
+            const centralOwner = process.env.CENTRAL_OWNER;
+            const centralRepo = process.env.CENTRAL_REPO;
+            const centralCategory = process.env.CENTRAL_CATEGORY;
+            const sourceLabel = process.env.SOURCE_LABEL;
+            const copiedLabel = process.env.COPIED_LABEL;
+
+            if (!process.env.CENTRAL_TOKEN) {
+              core.setFailed('ISSUE_PR_CLASSIC is required to create Discussions in the central repository.');
+              return;
+            }
+
+            const centralGithub = getOctokit(process.env.CENTRAL_TOKEN);
+
+            const sameName = (left, right) =>
+              String(left || '').toLowerCase() === String(right || '').toLowerCase();
+
+            const labelNames = (issue) =>
+              (issue.labels || []).map(label =>
+                typeof label === 'string' ? label : label.name
+              );
+
+            const markerFor = (issue) =>
+              `<!-- central-discussion-copy:${context.repo.owner}/${context.repo.repo}#${issue.number} -->`;
+
+            async function getCentralCategory() {
+              const query = `
+                query($owner: String!, $repo: String!) {
+                  repository(owner: $owner, name: $repo) {
+                    id
+                    discussionCategories(first: 100) {
+                      nodes {
+                        id
+                        name
+                      }
+                    }
+                  }
+                }
+              `;
+
+              const result = await centralGithub.graphql(query, {
+                owner: centralOwner,
+                repo: centralRepo,
+              });
+
+              if (!result.repository) {
+                throw new Error(`Central repository ${centralOwner}/${centralRepo} was not found or is inaccessible.`);
+              }
+
+              const category = result.repository.discussionCategories.nodes.find(item =>
+                sameName(item.name, centralCategory)
+              );
+
+              if (!category) {
+                const available = result.repository.discussionCategories.nodes
+                  .map(item => item.name)
+                  .join(', ');
+                throw new Error(
+                  `Discussion category "${centralCategory}" was not found in ${centralOwner}/${centralRepo}. ` +
+                  `Available categories: ${available || '(none)'}`
+                );
+              }
+
+              return {
+                repositoryId: result.repository.id,
+                categoryId: category.id,
+              };
+            }
+
+            async function getIssuesToCopy() {
+              if (context.eventName === 'issues') {
+                const eventLabel = context.payload.label?.name;
+                if (!sameName(eventLabel, sourceLabel)) return [];
+
+                const issue = context.payload.issue;
+                if (!issue || issue.pull_request) return [];
+                return [issue];
+              }
+
+              const issues = await sourceGithub.paginate(
+                sourceGithub.rest.issues.listForRepo,
+                {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: 'open',
+                  labels: sourceLabel,
+                  per_page: 100,
+                }
+              );
+
+              return issues.filter(issue => !issue.pull_request);
+            }
+
+            async function getCopyMarkerComment(issue) {
+              const marker = markerFor(issue);
+              const comments = await sourceGithub.paginate(
+                sourceGithub.rest.issues.listComments,
+                {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  per_page: 100,
+                }
+              );
+
+              return comments.find(comment => comment.body?.includes(marker));
+            }
+
+            async function ensureCopiedLabel() {
+              try {
+                await sourceGithub.rest.issues.getLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name: copiedLabel,
+                });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+
+                await sourceGithub.rest.issues.createLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name: copiedLabel,
+                  color: '1D76DB',
+                  description: 'Issue copied to the central Discussions hub',
+                });
+              }
+            }
+
+            async function createDiscussion(category, issue) {
+              const marker = markerFor(issue);
+              const sourceUrl = issue.html_url ||
+                `https://github.com/${context.repo.owner}/${context.repo.repo}/issues/${issue.number}`;
+              const sourceName = `${context.repo.owner}/${context.repo.repo}#${issue.number}`;
+              const title = `[${context.repo.repo}] ${issue.title}`.slice(0, 256);
+              const body = [
+                `## Original issue`,
+                ``,
+                `[${sourceName}](${sourceUrl})`,
+                ``,
+                issue.body || '_No description was provided._',
+                ``,
+                `---`,
+                ``,
+                marker,
+                `This Discussion was copied from [${sourceName}](${sourceUrl}). The original issue remains open and unchanged.`,
+              ].join('\n');
+
+              const mutation = `
+                mutation($repositoryId: ID!, $categoryId: ID!, $title: String!, $body: String!, $clientMutationId: String) {
+                  createDiscussion(input: {
+                    repositoryId: $repositoryId
+                    categoryId: $categoryId
+                    title: $title
+                    body: $body
+                    clientMutationId: $clientMutationId
+                  }) {
+                    discussion {
+                      id
+                      number
+                      url
+                    }
+                  }
+                }
+              `;
+
+              const result = await centralGithub.graphql(mutation, {
+                repositoryId: category.repositoryId,
+                categoryId: category.categoryId,
+                title,
+                body,
+                clientMutationId: `copy-${context.repo.owner}-${context.repo.repo}-${issue.number}`,
+              });
+
+              const discussion = result.createDiscussion?.discussion;
+              if (!discussion?.url) {
+                throw new Error(`GitHub did not return a URL for the copied issue #${issue.number}.`);
+              }
+
+              return { ...discussion, sourceUrl, marker };
+            }
+
+            async function markSourceIssue(issue, discussion) {
+              const existingMarker = await getCopyMarkerComment(issue);
+              if (!existingMarker) {
+                await sourceGithub.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  body: [
+                    discussion.marker,
+                    `A copy of this issue is available in the central ${centralCategory} discussion: ${discussion.url}`,
+                    ``,
+                    `The original issue remains open and unchanged.`,
+                  ].join('\n'),
+                });
+              }
+
+              if (!labelNames(issue).some(name => sameName(name, copiedLabel))) {
+                await ensureCopiedLabel();
+                await sourceGithub.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  labels: [copiedLabel],
+                });
+              }
+            }
+
+            const category = await getCentralCategory();
+            const issues = await getIssuesToCopy();
+            core.info(`Found ${issues.length} issue(s) to check.`);
+
+            let copied = 0;
+            let skipped = 0;
+            let failed = 0;
+
+            for (const issue of issues) {
+              try {
+                const labels = labelNames(issue);
+                const markerComment = await getCopyMarkerComment(issue);
+
+                if (labels.some(name => sameName(name, copiedLabel)) || markerComment) {
+                  skipped++;
+                  core.info(`#${issue.number}: already copied, skipping.`);
+                  continue;
+                }
+
+                const discussion = await createDiscussion(category, issue);
+                await markSourceIssue(issue, discussion);
+                copied++;
+                core.info(`#${issue.number}: copied to ${discussion.url}`);
+              } catch (error) {
+                failed++;
+                core.warning(`#${issue.number}: failed to copy — ${error.message}`);
+              }
+            }
+
+            core.info(`Copy complete: ${copied} copied, ${skipped} skipped, ${failed} failed.`);
+            if (failed > 0) {
+              core.setFailed(`${failed} issue(s) could not be copied.`);
+            }
