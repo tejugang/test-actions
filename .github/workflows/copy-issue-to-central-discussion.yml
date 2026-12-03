@@ -202,8 +202,6 @@ jobs:
                 ``,
                 `[${sourceName}](${sourceUrl})`,
                 ``,
-                issue.body || '_No description was provided._',
-                ``,
                 `---`,
                 ``,
                 marker,
